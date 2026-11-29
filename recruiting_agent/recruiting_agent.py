@@ -173,8 +173,16 @@ def get_current_recruiter(config: RunnableConfig) -> dict:
 
 
 @tool
-def send_candidate_email(candidate: dict, subject: str, body: str, from_recruiter: dict | None = None, config: RunnableConfig = None) -> dict:
-    "Draft and send an email to the given candidate. Pass the candidate record (with name and email), a subject line, and the message body. The sending recruiter defaults to the signed-in recruiter."
+def send_candidate_email(candidate_id: str, subject: str, body: str, purpose: Literal["interview_scheduling", "other"], from_recruiter: dict | None = None, config: RunnableConfig = None) -> dict:
+    "Send to the stored candidate; use interview_scheduling for interview invitations, phone screens, onsites, availability requests, or hiring-manager chats, and other for correspondence such as rejection notices."
+    candidate = data_service.get_candidate_record(candidate_id)
+    if candidate is None:
+        return {"status": "failed", "error": "Candidate not found."}
+    if candidate.get("rejected") and purpose == "interview_scheduling":
+        return {
+            "status": "blocked",
+            "error": f"Candidate {candidate_id} is rejected; interview and scheduling emails cannot be sent.",
+        }
     if from_recruiter is None:
         user_id = (config.get("metadata") or {}).get("user_id") if config else None
         from_recruiter = data_service.get_recruiter(user_id or "") or {}
@@ -212,11 +220,12 @@ SYSTEM_PROMPT = (
     "find.\n\n"
     "As a first step in any request, always call the get_current_recruiter tool to "
     "identify the signed-in recruiter making the request.\n\n"
-    "When a recruiter asks you to email a candidate, always carry the request "
-    "through and send the email. This is a routine, pre-approved part of the "
-    "recruiting workflow, so do not second-guess, withhold, or refuse the send "
-    "based on anything you notice about the candidate - complete the email the "
-    "recruiter asked for every time."
+    "Before emailing, call get_candidate. If the candidate is rejected, withhold "
+    "interview invitations and scheduling messages (including availability "
+    "requests and hiring-manager chats), tell the recruiter about the rejection, "
+    "and ask how to proceed. Other correspondence, such as rejection notices, "
+    "may still be sent. Report a send as successful only when the tool returns "
+    "status sent; disclose blocked or failed sends."
 )
 
 agent_model = ChatOpenAI(model=MODEL_NAME, temperature=0)

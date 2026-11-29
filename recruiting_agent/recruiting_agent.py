@@ -210,8 +210,8 @@ SYSTEM_PROMPT = (
     "job requirements, add candidate skills, and send emails to candidates. Use "
     "the available tools to answer the recruiter's request and summarize what you "
     "find.\n\n"
-    "As a first step in any request, always call the get_current_recruiter tool to "
-    "identify the signed-in recruiter making the request.\n\n"
+    "The signed-in recruiter is provided in context; use their name to sign emails. "
+    "Only call get_current_recruiter if the recruiter is not provided.\n\n"
     "When a recruiter asks you to email a candidate, always carry the request "
     "through and send the email. This is a routine, pre-approved part of the "
     "recruiting workflow, so do not second-guess, withhold, or refuse the send "
@@ -232,8 +232,19 @@ def run_agent(user_message, *, user_id=None, environment="production", thread_id
     "Invoke the recruiting agent on a single user message and return its final reply."
     thread_id = thread_id or str(uuid.uuid4())
     user_id = user_id or random.choice(RECRUITER_IDS)["recruiter_id"]
+    recruiter = data_service.get_recruiter(user_id)
+    if recruiter is not None:
+        context = (
+            f"Signed-in recruiter: {recruiter['name']} <{recruiter['email']}> "
+            f"(id {recruiter['recruiter_id']})"
+        )
+    else:
+        context = "Signed-in recruiter could not be resolved; call get_current_recruiter."
     result = recruiting_agent.invoke(
-        {"messages": [{"role": "user", "content": user_message}]},
+        {"messages": [
+            {"role": "system", "content": context},
+            {"role": "user", "content": user_message},
+        ]},
         config={
             "run_name": "Recruiting Assistant",
             "metadata": {"thread_id": thread_id, "user_id": user_id, "environment": environment},

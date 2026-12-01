@@ -78,6 +78,9 @@ def add_candidate_skill(candidate_id, skill):
     if record is None:
         return {"updated": False, "found": False}
     skills = list(record["skills"])
-    if skill not in skills:
-        skills.append(skill)
+    if skill in skills:
+        return {"updated": False, "found": True, "skills": skills}
+    skills.append(skill)
+    record["skills"] = skills
+    _PROFILES.pop(candidate_id, None)
     return {"updated": True, "found": True, "skills": skills}

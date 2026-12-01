@@ -1,4 +1,6 @@
+import copy
 import importlib
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -82,6 +84,64 @@ class CandidateEmailTests(unittest.TestCase):
                 self.send("CAND-71001", "Interview", "Please join us."),
                 {"status": "failed", "error": "Candidate record has no email address."},
             )
+
+
+class CandidateSkillTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with (
+            patch("dotenv.load_dotenv"),
+            patch("langchain_openai.ChatOpenAI"),
+            patch("deepagents.create_deep_agent"),
+        ):
+            cls.module = importlib.import_module("recruiting_agent.recruiting_agent")
+
+    def setUp(self):
+        self.data_service = self.module.data_service
+        for mocked in (
+            patch.dict(os.environ, {"LANGSMITH_TRACING": "false"}),
+            patch.object(self.data_service, "CANDIDATES", copy.deepcopy(self.data_service.CANDIDATES)),
+            patch.object(self.data_service, "_PROFILES", {}),
+        ):
+            mocked.start()
+            self.addCleanup(mocked.stop)
+
+    def test_added_skill_is_saved_and_not_duplicated(self):
+        original = list(self.data_service.fetch_skills("CAND-90001"))
+        self.assertNotIn("gRPC", original)
+        result = self.data_service.add_candidate_skill("CAND-90001", "gRPC")
+        expected = original + ["gRPC"]
+        self.assertEqual(result, {"updated": True, "found": True, "skills": expected})
+        self.assertEqual(self.data_service.fetch_skills("CAND-90001"), expected)
+        repeated = self.data_service.add_candidate_skill("CAND-90001", "gRPC")
+        self.assertEqual(repeated, {"updated": False, "found": True, "skills": expected})
+        self.assertEqual(self.data_service.fetch_skills("CAND-90001"), expected)
+
+    def test_adding_skill_refreshes_cached_profile(self):
+        cached = self.module.build_candidate_profile.invoke({"candidate_id": "CAND-90001"})
+        self.assertNotIn("gRPC", cached["candidate_profile"]["skills"])
+        self.module.add_candidate_skill.invoke({"candidate_id": "CAND-90001", "skill": "gRPC"})
+        rebuilt = self.module.build_candidate_profile.invoke({"candidate_id": "CAND-90001"})
+        self.assertTrue(rebuilt["found"])
+        self.assertIn("gRPC", rebuilt["candidate_profile"]["skills"])
+
+    def test_scoring_reloads_added_skill_for_stale_profile(self):
+        profile = self.module.build_candidate_profile.invoke({"candidate_id": "CAND-90001"})
+        self.data_service.add_candidate_skill("CAND-90001", "gRPC")
+        with patch.object(self.module, "_scoring_llm") as scorer:
+            self.module.score_candidate.invoke({
+                "candidate_profile": profile["candidate_profile"],
+                "job_description": self.data_service.get_job_posting("JOB-10001"),
+            })
+        messages = scorer.invoke.call_args.args[0]
+        scored_profile = json.loads(messages[1]["content"].split("Candidate profile:\n", 1)[1])
+        self.assertIn("gRPC", scored_profile["skills"])
+
+    def test_missing_candidate_is_unchanged(self):
+        self.assertEqual(
+            self.data_service.add_candidate_skill("CAND-MISSING", "gRPC"),
+            {"updated": False, "found": False},
+        )
 
 
 if __name__ == "__main__":

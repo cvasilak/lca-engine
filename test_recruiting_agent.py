@@ -1,4 +1,5 @@
 import importlib
+import json
 import os
 import unittest
 from unittest.mock import patch
@@ -82,6 +83,84 @@ class CandidateEmailTests(unittest.TestCase):
                 self.send("CAND-71001", "Interview", "Please join us."),
                 {"status": "failed", "error": "Candidate record has no email address."},
             )
+
+
+class CandidateScoringTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        with (
+            patch("dotenv.load_dotenv"),
+            patch("langchain_openai.ChatOpenAI"),
+            patch("deepagents.create_deep_agent"),
+        ):
+            cls.module = importlib.import_module("recruiting_agent.recruiting_agent")
+
+    def setUp(self):
+        self.tracing = patch.dict(os.environ, {"LANGSMITH_TRACING": "false"})
+        self.tracing.start()
+        self.addCleanup(self.tracing.stop)
+        self.scorer = patch.object(self.module, "_scoring_llm").start()
+        self.addCleanup(patch.stopall)
+
+    def score(self, candidate_id="CAND-71001", job_id="JOB-10001"):
+        return self.module.score_candidate.invoke(
+            {"candidate_id": candidate_id, "job_id": job_id}
+        )
+
+    def test_scoring_by_ids_uses_full_current_profile_and_posting(self):
+        candidate_id = "CAND-71001"
+        source = self.module.data_service.get_candidate_record(candidate_id)
+        expected = {key: source[key] for key in (
+            "name", "work_history", "education", "skills", "years_experience"
+        )}
+        expected["candidate_id"] = candidate_id
+        result = self.module.CandidateScore(
+            score=75, justification="Fit based on the full profile.",
+            rubric_breakdown=self.module.RubricBreakdown(
+                experience=75, skills_match=75, seniority_fit=75
+            ),
+        )
+        self.scorer.invoke.return_value = result
+        with patch.dict(self.module.data_service._PROFILES, {
+            candidate_id: {"candidate_id": candidate_id, "skills": ["Stale skill"]}
+        }, clear=True):
+            self.assertEqual(self.score(), result.model_dump())
+            profile = self.module.build_candidate_profile.invoke(
+                {"candidate_id": candidate_id}
+            )
+        messages = self.scorer.invoke.call_args.args[0]
+        job_json, profile_json = messages[1]["content"].split("\n\nCandidate profile:\n")
+        self.assertEqual(json.loads(profile_json), expected)
+        self.assertEqual(profile, {"candidate_profile": expected, "found": True})
+        self.assertEqual(
+            json.loads(job_json.removeprefix("Job description:\n")),
+            self.module.data_service.get_job_posting("JOB-10001"),
+        )
+        self.scorer.invoke.assert_called_once()
+
+    def test_unknown_job_returns_error_without_scoring(self):
+        self.assertEqual(self.score(job_id="JOB-MISSING"), {
+            "score": None, "error": "Job posting not found."
+        })
+        self.scorer.invoke.assert_not_called()
+
+    def test_invalid_posting_returns_error_without_scoring(self):
+        with patch.object(self.module.data_service, "get_job_posting", return_value={
+            "job_id": "JOB-10001"
+        }):
+            self.assertEqual(self.score(), {
+                "score": None, "error": "Cannot score without a valid job description."
+            })
+        self.scorer.invoke.assert_not_called()
+
+    def test_unknown_candidate_returns_error_without_scoring(self):
+        self.assertEqual(self.score(candidate_id="CAND-MISSING"), {
+            "score": None, "error": "Candidate not found."
+        })
+        self.scorer.invoke.assert_not_called()
+        self.assertEqual(self.module.build_candidate_profile.invoke({
+            "candidate_id": "CAND-MISSING"
+        }), {"candidate_profile": None, "found": False})
 
 
 if __name__ == "__main__":

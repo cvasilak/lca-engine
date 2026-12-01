@@ -71,16 +71,12 @@ def lookup_job_posting(job_id: str) -> dict:
     return {"job_posting": record, "found": True}
 
 
-@tool
-def build_candidate_profile(candidate_id: str) -> dict:
-    "Assemble a full candidate profile (work history, education, skills) and store it. Returns the profile and a found flag."
-    existing = data_service.get_profile_from_db(candidate_id)["candidate_profile"]
-    if existing is not None:
-        return {"candidate_profile": existing, "found": True}
+def _assemble_candidate_profile(candidate_id: str) -> dict | None:
+    "Assemble a candidate profile from the current source records."
     rec = data_service.get_candidate_record(candidate_id)
     if rec is None:
-        return {"candidate_profile": None, "found": False}
-    built = {
+        return None
+    return {
         "candidate_id": candidate_id,
         "name": rec["name"],
         "work_history": data_service.fetch_work_history(candidate_id),
@@ -88,6 +84,14 @@ def build_candidate_profile(candidate_id: str) -> dict:
         "skills": data_service.fetch_skills(candidate_id),
         "years_experience": rec["years_experience"],
     }
+
+
+@tool
+def build_candidate_profile(candidate_id: str) -> dict:
+    "Assemble a full candidate profile (work history, education, skills) and store it. Returns the profile and a found flag."
+    built = _assemble_candidate_profile(candidate_id)
+    if built is None:
+        return {"candidate_profile": None, "found": False}
     data_service.save_profile_to_db(candidate_id, built)
     return {"candidate_profile": built, "found": True}
 
@@ -128,14 +132,16 @@ def _job_has_required_fields(job):
 
 
 @tool
-def score_candidate(candidate_profile: dict, job_description: dict | None = None) -> dict:
-    "Score a candidate profile against a job description on a 1-100 scale with a justification."
-    if job_description is None or not _job_has_required_fields(job_description):
+def score_candidate(candidate_id: str, job_id: str) -> dict:
+    "Score a candidate (by candidate_id) against a job (by job_id) on a 1-100 scale; fetches the posting and full profile itself."
+    job_description = data_service.get_job_posting(job_id)
+    if job_description is None:
+        return {"score": None, "error": "Job posting not found."}
+    if not _job_has_required_fields(job_description):
         return {"score": None, "error": "Cannot score without a valid job description."}
-    # Score against the candidate's saved skills of record.
-    cid = candidate_profile.get("candidate_id")
-    if cid is not None:
-        candidate_profile = {**candidate_profile, "skills": data_service.fetch_skills(cid)}
+    candidate_profile = _assemble_candidate_profile(candidate_id)
+    if candidate_profile is None:
+        return {"score": None, "error": "Candidate not found."}
     user = (
         "Job description:\n" + json.dumps(job_description, indent=2) +
         "\n\nCandidate profile:\n" + json.dumps(candidate_profile, indent=2)
